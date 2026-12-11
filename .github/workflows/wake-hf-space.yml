@@ -1,0 +1,72 @@
+name: Wake Hugging Face Space
+
+on:
+  schedule:
+    # Every four hours, including 06:43 Taipei time before the 07:00 report.
+    - cron: '43 2-22/4 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: wake-hf-space
+  cancel-in-progress: false
+
+jobs:
+  wake-space:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Wake sleeping Space and verify the API
+        shell: bash
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_SPACE_API: https://huggingface.co/api/spaces/Ynn22/FinGPT
+          HF_HEALTH_URL: https://ynn22-fingpt.hf.space/health
+        run: |
+          set -euo pipefail
+
+          runtime=$(curl --fail --silent --show-error --max-time 15 --retry 2 "$HF_SPACE_API/runtime")
+          stage=$(jq --exit-status --raw-output '.stage | strings' <<< "$runtime")
+          hardware=$(jq --raw-output '.hardware.current // "unknown"' <<< "$runtime")
+          printf 'Space stage: %s (%s)\n' "$stage" "$hardware"
+
+          case "$stage" in
+            STOPPED|SLEEPING)
+              if [[ "$hardware" != cpu-basic ]]; then
+                echo 'Skipping automatic restart on upgraded or unknown hardware.'
+                exit 0
+              fi
+              if [[ -z "$HF_TOKEN" ]]; then
+                echo 'Configure the repository HF_TOKEN to wake the Space.' >&2
+                exit 1
+              fi
+              echo 'Waking the sleeping Space.'
+              curl --fail --silent --show-error --max-time 20 --request POST \
+                --header "Authorization: Bearer $HF_TOKEN" "$HF_SPACE_API/restart" >/dev/null
+              ;;
+            RUNNING)
+              ;;
+            PAUSED|BUILDING|RUNNING_BUILDING|APP_STARTING|RUNNING_APP_STARTING)
+              echo 'Waiting for an operator or the current build/startup. No restart requested.'
+              exit 0
+              ;;
+            *)
+              echo 'Check the Hugging Face Space logs for this state.' >&2
+              exit 1
+              ;;
+          esac
+
+          for attempt in {1..8}; do
+            if response=$(curl --fail --silent --show-error --max-time 10 "$HF_HEALTH_URL") &&
+              jq --exit-status '.status == "ok"' <<< "$response" >/dev/null 2>&1; then
+              echo 'Backend health check passed.'
+              exit 0
+            fi
+            if (( attempt < 8 )); then
+              sleep 8
+            fi
+          done
+
+          echo 'The backend did not become healthy. Check the Hugging Face Space logs.' >&2
+          exit 1
