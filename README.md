@@ -43,7 +43,7 @@ FinGPT 是一個基於 LINE Bot 的台股分析工具，結合了 OpenAI GPT 的
 
 - Python 3.9 或以上版本
 - LINE Developers 帳號 並取得 Channel Access Token
-- OpenAI API 金鑰
+- OpenAI API 金鑰，可另設 Gemini API 金鑰作備援
 - Docker (可選，用於容器化部署)
 
 ## 📦 相依套件
@@ -194,7 +194,7 @@ FinGPT/
 
 ## Morning Report V1
 
-每日台股交易日 07:00（Asia/Taipei）開始執行盤前流程，完成後立即以三則獨立 LINE Flex Message multicast 給訂閱白名單：盤前總覽單張 GIGA Bubble、當沖 Carousel、波段 Carousel。使用者傳送 `/morning-alert-on` 給 LINE Bot 即可加入白名單，傳送 `/morning-alert-off` 則移除訂閱。功能包含全市場成交金額 Top100、當沖 Top5、波段 Top5、海外市場（含費城半導體）與台指期夜盤情境，以及 OpenAI mini 摘要。推薦數不足門檻時不會硬湊。
+每日台股交易日 07:00（Asia/Taipei）開始執行盤前流程，完成後立即以三則獨立 LINE Flex Message multicast 給訂閱白名單：盤前總覽單張 GIGA Bubble、當沖 Carousel、波段 Carousel。使用者傳送 `/morning-alert-on` 給 LINE Bot 即可加入白名單，傳送 `/morning-alert-off` 則移除訂閱。功能包含全市場成交金額 Top100、當沖 Top5、波段 Top5、海外市場（含費城半導體）與台指期夜盤情境，以及 AI 盤前摘要。推薦數不足門檻時不會硬湊。
 
 ```text
 Official datasource → Scanner → Technical features → Risk filter
@@ -205,12 +205,16 @@ Official datasource → Scanner → Technical features → Risk filter
 
 盤前市場分數權重為：台指期夜盤 35%、台積電 ADR 20%、費城半導體 20%、NASDAQ 15%、USD/TWD 10%；資料缺失時以其餘有效權重重新正規化。
 
-### Morning environment variables
+### AI 備援與盤前設定
 
-請複製 `.env.example` 並設定 `OPENAI_API_KEY`、`LINE_TOKEN`、`LINE_SECRET`。盤前功能另支援：
+LINE 股票問答與盤前摘要預設使用 OpenAI。設定 `GEMINI_API_KEY` 後，OpenAI 額度用盡、API 呼叫失敗或回覆無法使用時會改試 Gemini。如果只設定 Gemini 金鑰，就直接使用 Gemini。Gemini 問答可查股票、股價、新聞與 ETF 成分股，OpenAI 的網路搜尋工具則由 OpenAI 問答使用。盤前摘要在兩家均無法使用時會採用固定範本。
+
+本機在 `.env` 設定金鑰與 `LINE_TOKEN`、`LINE_SECRET`。若部署於 Hugging Face Spaces，請把 `GEMINI_API_KEY` 加到 Space 的 Secrets。Gemini 模型預設為 `gemini-3.5-flash-lite`，可透過 `GEMINI_MODEL` 覆寫。
+
+盤前功能也可在 `.env` 設定下列參數。
 
 ```text
-MORNING_AI_MODEL=gpt-5.4-mini
+MORNING_AI_MODEL=gpt-5.6-luna
 MORNING_TOP_N=100
 MORNING_DEEP_N=20
 MORNING_INTRADAY_N=5

@@ -339,7 +339,6 @@ async def run_morning_pipeline(push: bool = True, force: bool = False) -> Option
         generate_summary, global_market, tx_night, market_regime,
         intraday_recs, swing_recs, report_news,
     )
-    Log("[Morning] OpenAI summary complete (or deterministic fallback)", color=Color.GREEN)
     for item in intraday_recs:
         item.ai_comment = summary.get("intraday_comments", {}).get(item.stock_id, "")
     for item in swing_recs:

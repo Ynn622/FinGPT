@@ -7,6 +7,8 @@ load_dotenv(find_dotenv(), override=False)
 # 統一管理環境變數
 class Env:
     OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
+    GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
+    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
     LINE_TOKEN: str = os.getenv("LINE_TOKEN", "")
     LINE_SECRET: str = os.getenv("LINE_SECRET", "")
     DOCS_PASSWORD: str = os.getenv("DOCS_PASSWORD", "")

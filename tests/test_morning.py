@@ -8,13 +8,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
 import pandas as pd
+from httpx import Request, Response
 from linebot.v3.messaging import FlexContainer
+from openai import RateLimitError
 
 from services.morning import cache
 from services.morning import subscribers
 from services.morning.flex_builder import build_flex_payloads, validate_flex_payload_size
 from services.morning.line_broadcast import multicast_morning_report
-from services.morning.report_ai import _comment_repeats_reasons, _sanitize_stock_comments
+from services.morning.report_ai import _comment_repeats_reasons, _sanitize_stock_comments, generate_summary
 from services.morning.models import (
     InstitutionalData, IntradayRecommendation, MarketSnapshot, MorningReport, StockCandidate,
     SwingRecommendation, TechnicalFeatures,
@@ -44,6 +46,7 @@ from util.technical_indicators import (
     atr_wilder, calculate_features, close_location_value, get_technical_indicators,
 )
 from util.taiwan_market import get_tick_size
+from util.config import Env
 
 
 def feature(**changes):
@@ -419,6 +422,38 @@ class FlexTests(unittest.TestCase):
 
 
 class AICommentTests(unittest.TestCase):
+    def test_openai_success_skips_gemini(self):
+        summary = {"market_summary": "摘要", "market_risk": "風險", "focus": [],
+                   "intraday_comments": {}, "swing_comments": {}}
+        with patch.multiple(Env, OPENAI_API_KEY="openai-test", GEMINI_API_KEY="gemini-test"), \
+             patch("services.morning.report_ai._openai_summary", return_value=json.dumps(summary)), \
+             patch("services.morning.report_ai.requests.post") as post:
+            self.assertEqual(generate_summary({}, None, "中性", [], [], {}), summary)
+        post.assert_not_called()
+
+    def test_openai_failure_uses_gemini_structured_summary(self):
+        summary = {"market_summary": "摘要", "market_risk": "風險", "focus": ["焦點"],
+                   "intraday_comments": {}, "swing_comments": {}}
+        with patch.multiple(Env, OPENAI_API_KEY="openai-test", GEMINI_API_KEY="gemini-test"), \
+             patch("services.morning.report_ai._openai_summary", side_effect=ValueError), \
+             patch("services.morning.report_ai.requests.post") as post:
+            post.return_value.json.return_value = {"candidates": [{
+                "finishReason": "STOP", "content": {"parts": [
+                    {"text": "extra", "thought": True}, {"text": json.dumps(summary)},
+                ]},
+            }]}
+            self.assertEqual(generate_summary({}, None, "中性", [], [], {}), summary)
+        self.assertEqual(post.call_args.kwargs["headers"], {"x-goog-api-key": "gemini-test"})
+        self.assertEqual(post.call_args.kwargs["json"]["generationConfig"]["responseFormat"]["text"]["mimeType"],
+                         "APPLICATION_JSON")
+
+    def test_unusable_gemini_reply_uses_template(self):
+        with patch.multiple(Env, OPENAI_API_KEY="", GEMINI_API_KEY="gemini-test"), \
+             patch("services.morning.report_ai.requests.post") as post:
+            post.return_value.json.return_value = {"candidates": []}
+            summary = generate_summary({}, None, "中性", [], [], {})
+        self.assertIn("今日市場判定為中性", summary["market_summary"])
+
     def test_repeated_reason_is_detected(self):
         """驗證直接改寫量化理由的評論會被辨識為重複。"""
         self.assertTrue(_comment_repeats_reasons("收盤站上MA20，短線維持強勢。", ["收盤站上MA20"]))
@@ -441,6 +476,31 @@ class AICommentTests(unittest.TestCase):
         no_news = {"intraday_comments": {"2330": "任何評論"}, "swing_comments": {}}
         cleaned = _sanitize_stock_comments(no_news, [recommendation], [], {"market": []})
         self.assertEqual(cleaned["intraday_comments"]["2330"], "")
+
+
+class AIAgentFallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_quota_failure_uses_gemini_and_saves_completed_turn_once(self):
+        from services.function_tools import ask_AI_Agent
+
+        prior = {"role": "user", "content": "我偏保守"}
+        session = SimpleNamespace(get_items=AsyncMock(return_value=[prior, {"type": "web_search_call"}]),
+                                  add_items=AsyncMock())
+        quota_error = RateLimitError("insufficient_quota", body=None,
+                                    response=Response(429, request=Request("POST", "https://api.openai.com")))
+        with patch.multiple(Env, OPENAI_API_KEY="openai-test", GEMINI_API_KEY="gemini-test"), \
+             patch("services.function_tools.trim_session", return_value=session), \
+             patch("services.function_tools.Runner.run", side_effect=[quota_error, SimpleNamespace(final_output="摘要")]) as run:
+            self.assertEqual(await ask_AI_Agent("查台積電", session_id="test"), "摘要")
+
+        first, second = run.await_args_list
+        self.assertTrue(first.args[0].handoffs)
+        self.assertFalse(second.args[0].handoffs)
+        self.assertEqual(len(second.args[0].tools), 5)
+        self.assertTrue(second.kwargs["run_config"].tracing_disabled)
+        self.assertEqual(second.kwargs["input"], [prior, first.kwargs["input"][-1]])
+        session.add_items.assert_awaited_once_with([
+            second.kwargs["input"][-1], {"role": "assistant", "content": "摘要"},
+        ])
 
 
 class CalendarAndCacheTests(unittest.TestCase):
